@@ -6,6 +6,29 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { openDatabase, writeTransaction } from '../src/database/sqlite.js';
+import { migrate } from '../src/database/migrations.js';
+
+test('migrates tables once and keeps replies within their post', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    await migrate(db);
+    await migrate(db);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM schema_migrations').get()?.count, 1);
+    db.exec(`
+      INSERT INTO users (id, username, email, password_hash) VALUES (1, 'test', 'test@example.com', 'fixture');
+      INSERT INTO posts (id, author_id, title, content) VALUES (1, 1, 'First', 'Body'), (2, 1, 'Second', 'Body');
+      INSERT INTO comments (id, post_id, author_id, content) VALUES (1, 1, 1, 'Parent');
+      INSERT INTO comments (id, post_id, author_id, parent_id, content) VALUES (2, 1, 1, 1, 'Reply');
+      INSERT INTO tags (id, name) VALUES (1, 'typescript');
+      INSERT INTO post_tags (post_id, tag_id) VALUES (1, 1);
+    `);
+    assert.throws(() => db.exec(
+      "INSERT INTO comments (post_id, author_id, parent_id, content) VALUES (2, 1, 1, 'Invalid reply')"
+    ));
+  } finally {
+    db.close();
+  }
+});
 
 test('configures WAL and rolls back failed transactions', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'postpage-sqlite-'));

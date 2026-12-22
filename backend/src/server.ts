@@ -1,5 +1,6 @@
 import { app } from './app.js';
 import { openDatabase } from './database/sqlite.js';
+import { migrate } from './database/migrations.js';
 
 const port = Number(process.env.PORT ?? 3000);
 
@@ -8,6 +9,12 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const db = openDatabase();
+try {
+  await migrate(db);
+} catch (error) {
+  db.close();
+  throw error;
+}
 const server = app.listen(port, () => {
   console.log(`Backend listening on http://localhost:${port}`);
 });
