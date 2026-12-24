@@ -13,7 +13,13 @@ test('migrates tables once and keeps replies within their post', async () => {
   try {
     await migrate(db);
     await migrate(db);
-    assert.equal(db.prepare('SELECT count(*) AS count FROM schema_migrations').get()?.count, 1);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM schema_migrations').get()?.count, 2);
+    const indexes = db.prepare("PRAGMA index_list('posts')").all();
+    assert.deepEqual(
+      indexes.map((index) => index.name).sort(),
+      ['idx_posts_active_author_cursor', 'idx_posts_active_cursor'].sort(),
+    );
+    assert.equal(indexes.every((index) => index.partial === 1), true);
     db.exec(`
       INSERT INTO users (id, username, email, password_hash) VALUES (1, 'test', 'test@example.com', 'fixture');
       INSERT INTO posts (id, author_id, title, content) VALUES (1, 1, 'First', 'Body'), (2, 1, 'Second', 'Body');

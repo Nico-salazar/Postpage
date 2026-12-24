@@ -45,6 +45,17 @@ const migrations = [
       );
     `,
   },
+  {
+    version: 2,
+    sql: `
+      CREATE INDEX idx_posts_active_cursor
+        ON posts (created_at DESC, id DESC)
+        WHERE deleted_at IS NULL;
+      CREATE INDEX idx_posts_active_author_cursor
+        ON posts (author_id, created_at DESC, id DESC)
+        WHERE deleted_at IS NULL;
+    `,
+  },
 ];
 
 export async function migrate(db: DatabaseSync): Promise<void> {
