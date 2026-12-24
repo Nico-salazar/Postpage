@@ -56,6 +56,15 @@ const migrations = [
         WHERE deleted_at IS NULL;
     `,
   },
+  {
+    version: 3,
+    sql: `
+      CREATE INDEX idx_comments_post_parent_created
+        ON comments (post_id, parent_id, created_at, id);
+      CREATE INDEX idx_post_tags_tag_post
+        ON post_tags (tag_id, post_id);
+    `,
+  },
 ];
 
 export async function migrate(db: DatabaseSync): Promise<void> {
