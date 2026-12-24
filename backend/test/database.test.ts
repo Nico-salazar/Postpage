@@ -13,7 +13,7 @@ test('migrates tables once and keeps replies within their post', async () => {
   try {
     await migrate(db);
     await migrate(db);
-    assert.equal(db.prepare('SELECT count(*) AS count FROM schema_migrations').get()?.count, 2);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM schema_migrations').get()?.count, 4);
     const indexes = db.prepare("PRAGMA index_list('posts')").all();
     assert.deepEqual(
       indexes.map((index) => index.name).sort(),
