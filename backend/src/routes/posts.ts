@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
-import { decodePostCursor, listPosts } from '../repositories/list-posts.js';
+import { decodePostCursor, getPostById, listPosts } from '../repositories/list-posts.js';
+import { getCommentTree } from '../repositories/comment-tree.js';
 
 export function createPostsRouter(db: DatabaseSync): Router {
   const router = Router();
@@ -30,6 +31,33 @@ export function createPostsRouter(db: DatabaseSync): Router {
     }
 
     response.status(200).json(listPosts(db, cursor, limit));
+  });
+
+  router.get('/:id/comments', (request, response) => {
+    const postId = Number(request.params.id);
+    if (!Number.isInteger(postId) || postId < 1) {
+      response.status(400).json({ error: 'post id is invalid' });
+      return;
+    }
+    if (!getPostById(db, postId)) {
+      response.status(404).json({ error: 'post not found' });
+      return;
+    }
+    response.status(200).json({ items: getCommentTree(db, postId) });
+  });
+
+  router.get('/:id', (request, response) => {
+    const postId = Number(request.params.id);
+    if (!Number.isInteger(postId) || postId < 1) {
+      response.status(400).json({ error: 'post id is invalid' });
+      return;
+    }
+    const post = getPostById(db, postId);
+    if (!post) {
+      response.status(404).json({ error: 'post not found' });
+      return;
+    }
+    response.status(200).json(post);
   });
 
   return router;

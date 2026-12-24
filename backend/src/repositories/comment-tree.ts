@@ -4,6 +4,7 @@ export interface CommentNode {
   id: number;
   postId: number;
   authorId: number;
+  author: string;
   parentId: number | null;
   content: string | null;
   createdAt: string;
@@ -16,6 +17,7 @@ interface CommentRow {
   id: number;
   post_id: number;
   author_id: number;
+  author: string;
   parent_id: number | null;
   content: string;
   created_at: string;
@@ -32,7 +34,9 @@ export function getCommentTree(db: DatabaseSync, postId: number): CommentNode[] 
       FROM comments c JOIN thread ON c.parent_id = thread.id
       WHERE c.post_id = ?
     )
-    SELECT c.* FROM thread JOIN comments c ON c.id = thread.id
+    SELECT c.*, u.username AS author
+    FROM thread JOIN comments c ON c.id = thread.id
+    JOIN users u ON u.id = c.author_id
     ORDER BY thread.depth, c.created_at, c.id
   `).all(postId, postId) as unknown as CommentRow[];
 
@@ -44,6 +48,7 @@ export function getCommentTree(db: DatabaseSync, postId: number): CommentNode[] 
       id: row.id,
       postId: row.post_id,
       authorId: row.author_id,
+      author: row.author,
       parentId: row.parent_id,
       content: row.deleted_at === null ? row.content : null,
       createdAt: row.created_at,

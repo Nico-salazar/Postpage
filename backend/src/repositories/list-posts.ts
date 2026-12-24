@@ -18,6 +18,22 @@ export interface PostPage {
   nextCursor: string | null;
 }
 
+export function getPostById(db: DatabaseSync, postId: number): PostListItem | null {
+  const row = db.prepare(`
+    SELECT p.id, p.title, p.content, p.created_at, u.username AS author
+    FROM posts p JOIN users u ON u.id = p.author_id
+    WHERE p.id = ? AND p.deleted_at IS NULL
+  `).get(postId) as unknown as PostRow | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    title: row.title,
+    content: row.content,
+    createdAt: row.created_at,
+    author: row.author,
+  };
+}
+
 interface PostRow {
   id: number;
   title: string;
