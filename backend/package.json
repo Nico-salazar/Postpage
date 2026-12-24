@@ -9,7 +9,7 @@
     "start": "node dist/server.js",
     "seed": "tsx src/database/seed.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/database.test.ts test/comment-tree.test.ts test/search-posts.test.ts"
+    "test": "tsx --test test/database.test.ts test/comment-tree.test.ts test/search-posts.test.ts test/seed.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
