@@ -65,6 +65,58 @@ const migrations = [
         ON post_tags (tag_id, post_id);
     `,
   },
+  {
+    version: 4,
+    sql: `
+      CREATE VIRTUAL TABLE posts_fts USING fts5(
+        title,
+        content,
+        content='posts',
+        content_rowid='id',
+        tokenize='unicode61 remove_diacritics 2'
+      );
+
+      INSERT INTO posts_fts (rowid, title, content)
+        SELECT id, title, content FROM posts WHERE deleted_at IS NULL;
+
+      CREATE TRIGGER posts_fts_insert AFTER INSERT ON posts
+      WHEN new.deleted_at IS NULL
+      BEGIN
+        INSERT INTO posts_fts (rowid, title, content)
+        VALUES (new.id, new.title, new.content);
+      END;
+
+      CREATE TRIGGER posts_fts_update AFTER UPDATE OF title, content ON posts
+      WHEN old.deleted_at IS NULL AND new.deleted_at IS NULL
+      BEGIN
+        INSERT INTO posts_fts (posts_fts, rowid, title, content)
+        VALUES ('delete', old.id, old.title, old.content);
+        INSERT INTO posts_fts (rowid, title, content)
+        VALUES (new.id, new.title, new.content);
+      END;
+
+      CREATE TRIGGER posts_fts_soft_delete AFTER UPDATE OF deleted_at ON posts
+      WHEN old.deleted_at IS NULL AND new.deleted_at IS NOT NULL
+      BEGIN
+        INSERT INTO posts_fts (posts_fts, rowid, title, content)
+        VALUES ('delete', old.id, old.title, old.content);
+      END;
+
+      CREATE TRIGGER posts_fts_restore AFTER UPDATE OF deleted_at ON posts
+      WHEN old.deleted_at IS NOT NULL AND new.deleted_at IS NULL
+      BEGIN
+        INSERT INTO posts_fts (rowid, title, content)
+        VALUES (new.id, new.title, new.content);
+      END;
+
+      CREATE TRIGGER posts_fts_delete AFTER DELETE ON posts
+      WHEN old.deleted_at IS NULL
+      BEGIN
+        INSERT INTO posts_fts (posts_fts, rowid, title, content)
+        VALUES ('delete', old.id, old.title, old.content);
+      END;
+    `,
+  },
 ];
 
 export async function migrate(db: DatabaseSync): Promise<void> {
