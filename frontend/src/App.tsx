@@ -312,7 +312,6 @@ function App() {
               <span className="eyebrow">LA COMUNIDAD</span>
               <h2 id="feed-title">Conversaciones recientes</h2>
             </div>
-            <button className="sort-button" type="button" disabled>Más recientes <span>⌄</span></button>
           </div>
           <form className="search-form" onSubmit={submitSearch}>
             <label className="search-query"><span className="sr-only">Buscar texto</span><input value={searchInput.q} onChange={(event) => setSearchInput((current) => ({ ...current, q: event.target.value }))} placeholder="Buscar publicaciones…" /></label>
