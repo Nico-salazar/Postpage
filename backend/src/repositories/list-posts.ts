@@ -7,6 +7,7 @@ export interface PostCursor {
 
 export interface PostListItem {
   id: number;
+  authorId: number;
   title: string;
   content: string;
   createdAt: string;
@@ -18,15 +19,21 @@ export interface PostPage {
   nextCursor: string | null;
 }
 
+export interface PostFilters {
+  author?: string;
+  tag?: string;
+}
+
 export function getPostById(db: DatabaseSync, postId: number): PostListItem | null {
   const row = db.prepare(`
-    SELECT p.id, p.title, p.content, p.created_at, u.username AS author
+    SELECT p.id, p.author_id, p.title, p.content, p.created_at, u.username AS author
     FROM posts p JOIN users u ON u.id = p.author_id
     WHERE p.id = ? AND p.deleted_at IS NULL
   `).get(postId) as unknown as PostRow | undefined;
   if (!row) return null;
   return {
     id: row.id,
+    authorId: row.author_id,
     title: row.title,
     content: row.content,
     createdAt: row.created_at,
@@ -36,6 +43,7 @@ export function getPostById(db: DatabaseSync, postId: number): PostListItem | nu
 
 interface PostRow {
   id: number;
+  author_id: number;
   title: string;
   content: string;
   created_at: string;
@@ -68,32 +76,40 @@ export function listPosts(
   db: DatabaseSync,
   cursor: PostCursor | null,
   limit = DEFAULT_LIMIT,
+  filters: PostFilters = {},
 ): PostPage {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
     throw new RangeError(`limit must be between 1 and ${MAX_LIMIT}`);
   }
 
-  const rows = (cursor
-    ? db.prepare(`
-        SELECT p.id, p.title, p.content, p.created_at, u.username AS author
-        FROM posts p JOIN users u ON u.id = p.author_id
-        WHERE p.deleted_at IS NULL
-          AND (p.created_at < ? OR (p.created_at = ? AND p.id < ?))
-        ORDER BY p.created_at DESC, p.id DESC
-        LIMIT ?
-      `).all(cursor.createdAt, cursor.createdAt, cursor.id, limit + 1)
-    : db.prepare(`
-        SELECT p.id, p.title, p.content, p.created_at, u.username AS author
-        FROM posts p JOIN users u ON u.id = p.author_id
-        WHERE p.deleted_at IS NULL
-        ORDER BY p.created_at DESC, p.id DESC
-        LIMIT ?
-      `).all(limit + 1)) as unknown as PostRow[];
+  const conditions = ['p.deleted_at IS NULL'];
+  const bindings: (string | number)[] = [];
+  if (filters.author) {
+    conditions.push('u.username = ? COLLATE NOCASE');
+    bindings.push(filters.author);
+  }
+  if (filters.tag) {
+    conditions.push('EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id AND t.name = ? COLLATE NOCASE)');
+    bindings.push(filters.tag);
+  }
+  if (cursor) {
+    conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
+    bindings.push(cursor.createdAt, cursor.createdAt, cursor.id);
+  }
+  bindings.push(limit + 1);
+  const rows = db.prepare(`
+    SELECT p.id, p.author_id, p.title, p.content, p.created_at, u.username AS author
+    FROM posts p JOIN users u ON u.id = p.author_id
+    WHERE ${conditions.join(' AND ')}
+    ORDER BY p.created_at DESC, p.id DESC
+    LIMIT ?
+  `).all(...bindings) as unknown as PostRow[];
 
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
   const items = pageRows.map((row) => ({
     id: row.id,
+    authorId: row.author_id,
     title: row.title,
     content: row.content,
     createdAt: row.created_at,

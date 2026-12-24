@@ -4,6 +4,7 @@ type AuthView = 'login' | 'register' | null;
 
 interface PostPreview {
   id: number;
+  authorId: number;
   title: string;
   content: string;
   createdAt: string;
@@ -23,6 +24,7 @@ interface AuthResponse {
 
 interface CommentNode {
   id: number;
+  authorId: number;
   author: string;
   content: string | null;
   createdAt: string;
@@ -30,12 +32,13 @@ interface CommentNode {
   children: CommentNode[];
 }
 
-function CommentBranch({ comment, onReply, canReply }: { comment: CommentNode; onReply: (commentId: number) => void; canReply: boolean }) {
+function CommentBranch({ comment, onReply, canReply, currentUserId, onEdit, onDelete }: { comment: CommentNode; onReply: (commentId: number) => void; canReply: boolean; currentUserId?: number; onEdit: (comment: CommentNode) => void; onDelete: (comment: CommentNode) => void }) {
   return <li className="comment-node">
     <div className="comment-meta"><strong>{comment.deleted ? 'Comentario eliminado' : comment.author}</strong><time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })}</time></div>
     {!comment.deleted && <p>{comment.content}</p>}
+    {currentUserId === comment.authorId && !comment.deleted && <div className="item-actions"><button type="button" onClick={() => onEdit(comment)}>Editar</button><button type="button" onClick={() => onDelete(comment)}>Eliminar</button></div>}
     {canReply && <button className="reply-button" type="button" onClick={() => onReply(comment.id)}>Responder</button>}
-    {comment.children.length > 0 && <ul>{comment.children.map((child) => <CommentBranch key={child.id} comment={child} onReply={onReply} canReply={canReply} />)}</ul>}
+    {comment.children.length > 0 && <ul>{comment.children.map((child) => <CommentBranch key={child.id} comment={child} onReply={onReply} canReply={canReply} currentUserId={currentUserId} onEdit={onEdit} onDelete={onDelete} />)}</ul>}
   </li>;
 }
 
@@ -66,6 +69,10 @@ function App() {
   const [writeError, setWriteError] = useState<string | null>(null);
   const [writeSubmitting, setWriteSubmitting] = useState(false);
   const [replyToId, setReplyToId] = useState<number | null>(null);
+  const [editingComment, setEditingComment] = useState<CommentNode | null>(null);
+  const [editingPost, setEditingPost] = useState(false);
+  const [searchInput, setSearchInput] = useState({ q: '', author: '', tag: '' });
+  const [activeSearch, setActiveSearch] = useState({ q: '', author: '', tag: '' });
 
   const loadPosts = useCallback(async (cursor?: string) => {
     setLoading(true);
@@ -73,7 +80,11 @@ function App() {
     try {
       const params = new URLSearchParams({ limit: '10' });
       if (cursor) params.set('cursor', cursor);
-      const response = await fetch(`/api/posts?${params.toString()}`);
+      if (activeSearch.author) params.set('author', activeSearch.author);
+      if (activeSearch.tag) params.set('tag', activeSearch.tag);
+      if (activeSearch.q) params.set('q', activeSearch.q);
+      const endpoint = activeSearch.q ? '/api/posts/search' : '/api/posts';
+      const response = await fetch(`${endpoint}?${params.toString()}`);
       if (!response.ok) throw new Error('No pudimos cargar las publicaciones.');
       const page = await response.json() as PostPage;
       setPosts((current) => cursor ? [...current, ...page.items] : page.items);
@@ -83,7 +94,15 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeSearch]);
+
+  const submitSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const filters = { q: searchInput.q.trim(), author: searchInput.author.trim(), tag: searchInput.tag.trim() };
+    setActiveSearch(filters);
+    setNextCursor(null);
+    setPosts([]);
+  };
 
   const openPost = useCallback(async (postId: number) => {
     setSelectedPostId(postId);
@@ -152,6 +171,63 @@ function App() {
     localStorage.removeItem('postpage_access_token');
     localStorage.removeItem('postpage_user');
     setSignedInUser(null);
+  };
+
+  const updateOwnItem = async (path: string, method: 'PATCH' | 'DELETE', payload?: object) => {
+    const token = localStorage.getItem('postpage_access_token');
+    if (!token) return;
+    const response = await fetch(path, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    });
+    if (!response.ok) {
+      const result = await response.json() as { error?: string };
+      throw new Error(result.error ?? 'No se pudo guardar el cambio.');
+    }
+  };
+
+  const deletePost = async (postId: number) => {
+    if (!window.confirm('¿Quieres borrar esta publicación?')) return;
+    try {
+      await updateOwnItem(`/api/posts/${postId}`, 'DELETE');
+      if (selectedPostId === postId) closePost();
+      await loadPosts();
+    } catch (requestError) {
+      setWriteError(requestError instanceof Error ? requestError.message : 'No se pudo borrar.');
+    }
+  };
+
+  const deleteComment = async (comment: CommentNode) => {
+    if (!selectedPostId || !window.confirm('¿Quieres borrar este comentario?')) return;
+    try {
+      await updateOwnItem(`/api/posts/${selectedPostId}/comments/${comment.id}`, 'DELETE');
+      await openPost(selectedPostId);
+    } catch (requestError) {
+      setWriteError(requestError instanceof Error ? requestError.message : 'No se pudo borrar.');
+    }
+  };
+
+  const submitEdit = async (event: FormEvent<HTMLFormElement>, kind: 'post' | 'comment') => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const payload = kind === 'post'
+      ? { title: String(form.get('title') ?? ''), content: String(form.get('content') ?? '') }
+      : { content: String(form.get('content') ?? '') };
+    try {
+      if (kind === 'post' && selectedPostId) {
+        await updateOwnItem(`/api/posts/${selectedPostId}`, 'PATCH', payload);
+        setEditingPost(false);
+        await openPost(selectedPostId);
+        await loadPosts();
+      } else if (kind === 'comment' && selectedPostId && editingComment) {
+        await updateOwnItem(`/api/posts/${selectedPostId}/comments/${editingComment.id}`, 'PATCH', payload);
+        setEditingComment(null);
+        await openPost(selectedPostId);
+      }
+    } catch (requestError) {
+      setWriteError(requestError instanceof Error ? requestError.message : 'No se pudo guardar.');
+    }
   };
 
   const submitWrite = async (event: FormEvent<HTMLFormElement>, kind: 'post' | 'comment') => {
@@ -238,6 +314,12 @@ function App() {
             </div>
             <button className="sort-button" type="button" disabled>Más recientes <span>⌄</span></button>
           </div>
+          <form className="search-form" onSubmit={submitSearch}>
+            <label className="search-query"><span className="sr-only">Buscar texto</span><input value={searchInput.q} onChange={(event) => setSearchInput((current) => ({ ...current, q: event.target.value }))} placeholder="Buscar publicaciones…" /></label>
+            <label><span className="sr-only">Filtrar por autor</span><input value={searchInput.author} onChange={(event) => setSearchInput((current) => ({ ...current, author: event.target.value }))} placeholder="Autor" /></label>
+            <label><span className="sr-only">Filtrar por etiqueta</span><input value={searchInput.tag} onChange={(event) => setSearchInput((current) => ({ ...current, tag: event.target.value }))} placeholder="Etiqueta" /></label>
+            <button className="button button-dark" type="submit">Buscar</button>
+          </form>
           {signedInUser && <div className="composer-wrap">
             {!postComposerOpen ? <button className="new-post-button" type="button" onClick={() => { setWriteError(null); setPostComposerOpen(true); }}>＋ Escribir una publicación</button> : <form className="write-form" onSubmit={(event) => void submitWrite(event, 'post')}>
               <label>Título<input name="title" required minLength={3} maxLength={200} placeholder="¿Qué quieres compartir?" /></label>
@@ -255,6 +337,7 @@ function App() {
               <div className="post-meta"><span className="avatar" aria-hidden="true">{post.author.slice(0, 1).toUpperCase()}</span><span>{post.author}</span><span className="meta-dot">·</span><time dateTime={post.createdAt}>{new Date(post.createdAt).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })}</time></div>
               <h3>{post.title}</h3>
               <p>{post.content}</p>
+              {signedInUser?.id === post.authorId && <div className="item-actions"><button type="button" onClick={() => void openPost(post.id)}>Editar</button><button type="button" onClick={() => void deletePost(post.id)}>Eliminar</button></div>}
               <button className="read-post" type="button" onClick={() => void openPost(post.id)}>Leer publicación <span aria-hidden="true">↗</span></button>
             </article>)}
             {nextCursor && <button className="load-more" type="button" disabled={loading} onClick={() => void loadPosts(nextCursor)}>{loading ? 'Cargando…' : 'Ver más publicaciones'}</button>}
@@ -267,8 +350,8 @@ function App() {
           {!detailLoading && !detailError && selectedPost && <>
             <article className="detail-post">
               <div className="post-meta"><span className="avatar" aria-hidden="true">{selectedPost.author.slice(0, 1).toUpperCase()}</span><span>{selectedPost.author}</span><span className="meta-dot">·</span><time dateTime={selectedPost.createdAt}>{new Date(selectedPost.createdAt).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' })}</time></div>
-              <h1>{selectedPost.title}</h1>
-              <p>{selectedPost.content}</p>
+              {signedInUser?.id === selectedPost.authorId && <div className="item-actions"><button type="button" onClick={() => setEditingPost((value) => !value)}>Editar</button><button type="button" onClick={() => void deletePost(selectedPost.id)}>Eliminar</button></div>}
+              {editingPost ? <form className="write-form" onSubmit={(event) => void submitEdit(event, 'post')}><label>Título<input name="title" defaultValue={selectedPost.title} minLength={3} maxLength={200} required /></label><label>Contenido<textarea name="content" defaultValue={selectedPost.content} maxLength={20000} required rows={5} /></label>{writeError && <p className="auth-error">{writeError}</p>}<div className="write-actions"><button className="button button-quiet" type="button" onClick={() => setEditingPost(false)}>Cancelar</button><button className="button button-dark" type="submit">Guardar</button></div></form> : <><h1>{selectedPost.title}</h1><p>{selectedPost.content}</p></>}
             </article>
             <section className="comments-section" aria-labelledby="comments-title">
               <h2 id="comments-title">Comentarios <span>{comments.length}</span></h2>
@@ -277,7 +360,8 @@ function App() {
                 {writeError && <p className="auth-error" role="alert">{writeError}</p>}
                 <div className="write-actions">{replyToId !== null && <button className="button button-quiet" type="button" onClick={() => setReplyToId(null)}>Cancelar respuesta</button>}<button className="button button-dark" type="submit" disabled={writeSubmitting}>{writeSubmitting ? 'Enviando…' : replyToId ? 'Responder' : 'Comentar'}</button></div>
               </form>}
-              {comments.length === 0 ? <div className="feed-empty"><p>Aún no hay comentarios en esta publicación.</p></div> : <ul className="comment-tree">{comments.map((comment) => <CommentBranch key={comment.id} comment={comment} onReply={setReplyToId} canReply={signedInUser !== null} />)}</ul>}
+              {editingComment && <form className="write-form comment-form" onSubmit={(event) => void submitEdit(event, 'comment')}><label>Editar comentario<textarea name="content" defaultValue={editingComment.content ?? ''} required maxLength={10000} rows={3} /></label>{writeError && <p className="auth-error">{writeError}</p>}<div className="write-actions"><button className="button button-quiet" type="button" onClick={() => setEditingComment(null)}>Cancelar</button><button className="button button-dark" type="submit">Guardar</button></div></form>}
+              {comments.length === 0 ? <div className="feed-empty"><p>Aún no hay comentarios en esta publicación.</p></div> : <ul className="comment-tree">{comments.map((comment) => <CommentBranch key={comment.id} comment={comment} onReply={setReplyToId} canReply={signedInUser !== null} currentUserId={signedInUser?.id} onEdit={setEditingComment} onDelete={(item) => void deleteComment(item)} />)}</ul>}
             </section>
           </>}
         </section>}
