@@ -2,9 +2,51 @@ import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodePostCursor, getPostById, listPosts } from '../repositories/list-posts.js';
 import { getCommentTree } from '../repositories/comment-tree.js';
+import { requireAuth } from '../middleware/require-auth.js';
+import { writeTransaction } from '../database/sqlite.js';
 
 export function createPostsRouter(db: DatabaseSync): Router {
   const router = Router();
+
+  router.post('/', requireAuth, async (request, response) => {
+    const { title, content, tags } = request.body ?? {};
+    if (typeof title !== 'string' || typeof content !== 'string') {
+      response.status(400).json({ error: 'title and content are required' });
+      return;
+    }
+    const normalizedTitle = title.trim();
+    const normalizedContent = content.trim();
+    if (normalizedTitle.length < 3 || normalizedTitle.length > 200) {
+      response.status(400).json({ error: 'title must be between 3 and 200 characters' });
+      return;
+    }
+    if (normalizedContent.length < 1 || normalizedContent.length > 20000) {
+      response.status(400).json({ error: 'content must be between 1 and 20000 characters' });
+      return;
+    }
+    if (tags !== undefined && (!Array.isArray(tags) || tags.length > 10 || tags.some((tag) => typeof tag !== 'string' || tag.trim().length < 1 || tag.trim().length > 30))) {
+      response.status(400).json({ error: 'tags must be an array of up to 10 names, each 1 to 30 characters' });
+      return;
+    }
+
+    const postId = await writeTransaction(db, () => {
+      const result = db.prepare(
+        'INSERT INTO posts (author_id, title, content) VALUES (?, ?, ?)'
+      ).run(request.userId!, normalizedTitle, normalizedContent);
+      const id = Number(result.lastInsertRowid);
+      const insertTag = db.prepare('INSERT OR IGNORE INTO tags (name) VALUES (?)');
+      const findTag = db.prepare('SELECT id FROM tags WHERE name = ?');
+      const linkTag = db.prepare('INSERT OR IGNORE INTO post_tags (post_id, tag_id) VALUES (?, ?)');
+      for (const rawTag of (tags ?? []) as string[]) {
+        const name = rawTag.trim().toLowerCase();
+        insertTag.run(name);
+        const tag = findTag.get(name) as { id: number } | undefined;
+        if (tag) linkTag.run(id, tag.id);
+      }
+      return id;
+    });
+    response.status(201).json(getPostById(db, postId));
+  });
 
   router.get('/', (request, response) => {
     const rawCursor = request.query.cursor;
@@ -44,6 +86,63 @@ export function createPostsRouter(db: DatabaseSync): Router {
       return;
     }
     response.status(200).json({ items: getCommentTree(db, postId) });
+  });
+
+  router.post('/:id/comments', requireAuth, async (request, response) => {
+    const postId = Number(request.params.id);
+    if (!Number.isInteger(postId) || postId < 1) {
+      response.status(400).json({ error: 'post id is invalid' });
+      return;
+    }
+    const { content, parentId } = request.body ?? {};
+    if (typeof content !== 'string' || content.trim().length < 1 || content.trim().length > 10000) {
+      response.status(400).json({ error: 'content must be between 1 and 10000 characters' });
+      return;
+    }
+    if (parentId !== undefined && (!Number.isInteger(parentId) || parentId < 1)) {
+      response.status(400).json({ error: 'parentId must be a positive integer' });
+      return;
+    }
+
+    const result = await writeTransaction(db, () => {
+      const post = db.prepare('SELECT id FROM posts WHERE id = ? AND deleted_at IS NULL').get(postId);
+      if (!post) return { error: 'post not found' as const };
+      if (parentId !== undefined) {
+        const parent = db.prepare('SELECT id FROM comments WHERE id = ? AND post_id = ?').get(parentId, postId);
+        if (!parent) return { error: 'parent comment not found in this post' as const };
+      }
+      const insertedId: number | bigint = db.prepare(`
+        INSERT INTO comments (post_id, author_id, parent_id, content)
+        VALUES (?, ?, ?, ?)
+      `).run(postId, request.userId!, parentId ?? null, content.trim()).lastInsertRowid;
+      return { id: Number(insertedId) };
+    });
+
+    if ('error' in result) {
+      response.status(404).json({ error: result.error });
+      return;
+    }
+    const row = db.prepare(`
+      SELECT c.id, c.post_id, c.author_id, u.username AS author, c.parent_id,
+             c.content, c.created_at, c.updated_at, c.deleted_at
+      FROM comments c JOIN users u ON u.id = c.author_id
+      WHERE c.id = ?
+    `).get(result.id) as {
+      id: number; post_id: number; author_id: number; author: string; parent_id: number | null;
+      content: string; created_at: string; updated_at: string | null; deleted_at: string | null;
+    } | undefined;
+    response.status(201).json(row ? {
+      id: row.id,
+      postId: row.post_id,
+      authorId: row.author_id,
+      author: row.author,
+      parentId: row.parent_id,
+      content: row.content,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      deleted: row.deleted_at !== null,
+      children: [],
+    } : null);
   });
 
   router.get('/:id', (request, response) => {

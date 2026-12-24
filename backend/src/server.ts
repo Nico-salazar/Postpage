@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { createApp } from './app.js';
 import { openDatabase } from './database/sqlite.js';
 import { migrate } from './database/migrations.js';

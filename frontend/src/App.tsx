@@ -30,12 +30,22 @@ interface CommentNode {
   children: CommentNode[];
 }
 
-function CommentBranch({ comment }: { comment: CommentNode }) {
+function CommentBranch({ comment, onReply, canReply }: { comment: CommentNode; onReply: (commentId: number) => void; canReply: boolean }) {
   return <li className="comment-node">
     <div className="comment-meta"><strong>{comment.deleted ? 'Comentario eliminado' : comment.author}</strong><time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })}</time></div>
     {!comment.deleted && <p>{comment.content}</p>}
-    {comment.children.length > 0 && <ul>{comment.children.map((child) => <CommentBranch key={child.id} comment={child} />)}</ul>}
+    {canReply && <button className="reply-button" type="button" onClick={() => onReply(comment.id)}>Responder</button>}
+    {comment.children.length > 0 && <ul>{comment.children.map((child) => <CommentBranch key={child.id} comment={child} onReply={onReply} canReply={canReply} />)}</ul>}
   </li>;
+}
+
+function readSavedUser(): AuthResponse['user'] | null {
+  try {
+    const saved = localStorage.getItem('postpage_user');
+    return saved ? JSON.parse(saved) as AuthResponse['user'] : null;
+  } catch {
+    return null;
+  }
 }
 
 function App() {
@@ -49,9 +59,13 @@ function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [authView, setAuthView] = useState<AuthView>(null);
-  const [signedInUser, setSignedInUser] = useState<AuthResponse['user'] | null>(null);
+  const [signedInUser, setSignedInUser] = useState<AuthResponse['user'] | null>(readSavedUser);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [postComposerOpen, setPostComposerOpen] = useState(false);
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [writeSubmitting, setWriteSubmitting] = useState(false);
+  const [replyToId, setReplyToId] = useState<number | null>(null);
 
   const loadPosts = useCallback(async (cursor?: string) => {
     setLoading(true);
@@ -124,6 +138,7 @@ function App() {
         throw new Error('error' in result && result.error ? result.error : 'No se pudo completar la solicitud.');
       }
       localStorage.setItem('postpage_access_token', result.accessToken);
+      localStorage.setItem('postpage_user', JSON.stringify(result.user));
       setSignedInUser(result.user);
       setAuthView(null);
     } catch (requestError) {
@@ -135,7 +150,48 @@ function App() {
 
   const signOut = () => {
     localStorage.removeItem('postpage_access_token');
+    localStorage.removeItem('postpage_user');
     setSignedInUser(null);
+  };
+
+  const submitWrite = async (event: FormEvent<HTMLFormElement>, kind: 'post' | 'comment') => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const token = localStorage.getItem('postpage_access_token');
+    if (!token) {
+      setSignedInUser(null);
+      setWriteError('Inicia sesión para continuar.');
+      return;
+    }
+    const formData = new FormData(form);
+    const payload = kind === 'post'
+      ? { title: String(formData.get('title') ?? ''), content: String(formData.get('content') ?? ''), tags: String(formData.get('tags') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean) }
+      : { content: String(formData.get('content') ?? ''), ...(replyToId ? { parentId: replyToId } : {}) };
+    setWriteSubmitting(true);
+    setWriteError(null);
+    try {
+      const response = await fetch(kind === 'post' ? '/api/posts' : `/api/posts/${selectedPostId}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? 'No se pudo guardar.');
+      if (kind === 'post') {
+        setPostComposerOpen(false);
+        await loadPosts();
+      } else if (selectedPostId !== null) {
+        setReplyToId(null);
+        const commentsResponse = await fetch(`/api/posts/${selectedPostId}/comments`);
+        const page = await commentsResponse.json() as { items: CommentNode[] };
+        setComments(page.items);
+      }
+      form.reset();
+    } catch (requestError) {
+      setWriteError(requestError instanceof Error ? requestError.message : 'No se pudo guardar.');
+    } finally {
+      setWriteSubmitting(false);
+    }
   };
 
   useEffect(() => {
@@ -182,6 +238,15 @@ function App() {
             </div>
             <button className="sort-button" type="button" disabled>Más recientes <span>⌄</span></button>
           </div>
+          {signedInUser && <div className="composer-wrap">
+            {!postComposerOpen ? <button className="new-post-button" type="button" onClick={() => { setWriteError(null); setPostComposerOpen(true); }}>＋ Escribir una publicación</button> : <form className="write-form" onSubmit={(event) => void submitWrite(event, 'post')}>
+              <label>Título<input name="title" required minLength={3} maxLength={200} placeholder="¿Qué quieres compartir?" /></label>
+              <label>Contenido<textarea name="content" required maxLength={20000} rows={4} placeholder="Escribe tu publicación…" /></label>
+              <label>Etiquetas <span className="optional-label">opcional, separadas por coma</span><input name="tags" placeholder="typescript, ideas" /></label>
+              {writeError && <p className="auth-error" role="alert">{writeError}</p>}
+              <div className="write-actions"><button className="button button-quiet" type="button" onClick={() => setPostComposerOpen(false)}>Cancelar</button><button className="button button-dark" type="submit" disabled={writeSubmitting}>{writeSubmitting ? 'Publicando…' : 'Publicar'}</button></div>
+            </form>}
+          </div>}
           {loading && posts.length === 0 && <div className="feed-empty" role="status">Cargando publicaciones…</div>}
           {error && <div className="feed-empty" role="alert"><p>{error}</p><button className="button button-dark" type="button" onClick={() => void loadPosts()}>Reintentar</button></div>}
           {!loading && !error && posts.length === 0 && <div className="feed-empty"><div className="empty-icon" aria-hidden="true">✳</div><h3>Aún no hay publicaciones</h3><p>Cuando la comunidad comparta sus ideas, las vas a encontrar aquí.</p></div>}
@@ -207,7 +272,12 @@ function App() {
             </article>
             <section className="comments-section" aria-labelledby="comments-title">
               <h2 id="comments-title">Comentarios <span>{comments.length}</span></h2>
-              {comments.length === 0 ? <div className="feed-empty"><p>Aún no hay comentarios en esta publicación.</p></div> : <ul className="comment-tree">{comments.map((comment) => <CommentBranch key={comment.id} comment={comment} />)}</ul>}
+              {signedInUser && <form className="write-form comment-form" onSubmit={(event) => void submitWrite(event, 'comment')}>
+                <label>{replyToId ? `Tu respuesta al comentario #${replyToId}` : 'Únete a la conversación'}<textarea name="content" required maxLength={10000} rows={3} placeholder="Escribe un comentario…" /></label>
+                {writeError && <p className="auth-error" role="alert">{writeError}</p>}
+                <div className="write-actions">{replyToId !== null && <button className="button button-quiet" type="button" onClick={() => setReplyToId(null)}>Cancelar respuesta</button>}<button className="button button-dark" type="submit" disabled={writeSubmitting}>{writeSubmitting ? 'Enviando…' : replyToId ? 'Responder' : 'Comentar'}</button></div>
+              </form>}
+              {comments.length === 0 ? <div className="feed-empty"><p>Aún no hay comentarios en esta publicación.</p></div> : <ul className="comment-tree">{comments.map((comment) => <CommentBranch key={comment.id} comment={comment} onReply={setReplyToId} canReply={signedInUser !== null} />)}</ul>}
             </section>
           </>}
         </section>}
