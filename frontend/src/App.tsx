@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+
+type AuthView = 'login' | 'register' | null;
 
 interface PostPreview {
   id: number;
@@ -11,6 +13,12 @@ interface PostPreview {
 interface PostPage {
   items: PostPreview[];
   nextCursor: string | null;
+}
+
+interface AuthResponse {
+  user: { id: number; username: string; email: string };
+  accessToken: string;
+  expiresIn: number;
 }
 
 interface CommentNode {
@@ -40,6 +48,10 @@ function App() {
   const [comments, setComments] = useState<CommentNode[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [authView, setAuthView] = useState<AuthView>(null);
+  const [signedInUser, setSignedInUser] = useState<AuthResponse['user'] | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const loadPosts = useCallback(async (cursor?: string) => {
     setLoading(true);
@@ -90,6 +102,42 @@ function App() {
     setDetailError(null);
   };
 
+  const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!authView) return;
+    const formData = new FormData(event.currentTarget);
+    const payload = Object.fromEntries(formData.entries());
+    setAuthSubmitting(true);
+    setAuthError(null);
+    try {
+      const response = await fetch(`/api/auth/${authView}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('No recibimos una respuesta del backend. Verifica que esté activo en el puerto 3000 y que JWT_SECRET tenga al menos 32 caracteres.');
+      }
+      const result = await response.json() as AuthResponse | { error?: string };
+      if (!response.ok || !('accessToken' in result)) {
+        throw new Error('error' in result && result.error ? result.error : 'No se pudo completar la solicitud.');
+      }
+      localStorage.setItem('postpage_access_token', result.accessToken);
+      setSignedInUser(result.user);
+      setAuthView(null);
+    } catch (requestError) {
+      setAuthError(requestError instanceof Error ? requestError.message : 'No se pudo completar la solicitud.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const signOut = () => {
+    localStorage.removeItem('postpage_access_token');
+    setSignedInUser(null);
+  };
+
   useEffect(() => {
     void loadPosts();
   }, [loadPosts]);
@@ -102,8 +150,10 @@ function App() {
           <span>postpage</span>
         </a>
         <div className="topbar-actions">
-          <button className="button button-quiet" type="button" disabled>Iniciar sesión</button>
-          <button className="button button-dark" type="button" disabled>Crear cuenta</button>
+          {signedInUser ? <><span className="signed-in-label">Hola, {signedInUser.username}</span><button className="button button-quiet" type="button" onClick={signOut}>Cerrar sesión</button></> : <>
+          <button className="button button-quiet" type="button" onClick={() => setAuthView('login')}>Iniciar sesión</button>
+          <button className="button button-dark" type="button" onClick={() => setAuthView('register')}>Crear cuenta</button>
+          </>}
         </div>
       </header>
 
@@ -164,6 +214,24 @@ function App() {
       </main>
 
       <footer className="footer"><span>postpage</span><span>Un espacio para compartir.</span></footer>
+      {authView && <div className="auth-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthView(null); }}>
+        <section className="auth-panel" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+          <button className="auth-close" type="button" aria-label="Cerrar" onClick={() => setAuthView(null)}>×</button>
+          <span className="brand-mark auth-mark">p.</span>
+          <span className="eyebrow auth-eyebrow">POSTPAGE</span>
+          <h2 id="auth-title">{authView === 'register' ? 'Crea tu cuenta' : 'Qué bueno verte'}</h2>
+          <p className="auth-intro">{authView === 'register' ? 'Únete a conversaciones que te inspiran.' : 'Inicia sesión para continuar.'}</p>
+          <form className="auth-form" onSubmit={(event) => void submitAuth(event)}>
+            {authView === 'register' && <label>Nombre de usuario<input name="username" type="text" autoComplete="username" placeholder="Tu nombre" required minLength={3} /></label>}
+            <label>Correo electrónico<input name="email" type="email" autoComplete="email" placeholder="tu@correo.com" required /></label>
+            <label>Contraseña<input name="password" type="password" autoComplete={authView === 'register' ? 'new-password' : 'current-password'} placeholder="••••••••" required minLength={8} /></label>
+            {authView === 'register' && <p className="auth-note">Usa de 8 a 72 caracteres.</p>}
+            {authError && <p className="auth-error" role="alert">{authError}</p>}
+            <button className="button button-dark auth-submit" type="submit" disabled={authSubmitting}>{authSubmitting ? 'Enviando…' : authView === 'register' ? 'Crear cuenta' : 'Iniciar sesión'}</button>
+          </form>
+          <p className="auth-switch">{authView === 'register' ? '¿Ya tienes cuenta?' : '¿Todavía no tienes cuenta?'} <button type="button" onClick={() => setAuthView(authView === 'register' ? 'login' : 'register')}>{authView === 'register' ? 'Inicia sesión' : 'Regístrate'}</button></p>
+        </section>
+      </div>}
     </div>
   );
 }
