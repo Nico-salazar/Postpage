@@ -1,4 +1,4 @@
-import { app } from './app.js';
+import { createApp } from './app.js';
 import { openDatabase } from './database/sqlite.js';
 import { migrate } from './database/migrations.js';
 
@@ -15,6 +15,7 @@ try {
   db.close();
   throw error;
 }
+const app = createApp(db);
 const server = app.listen(port, () => {
   console.log(`Backend listening on http://localhost:${port}`);
 });
